@@ -69,7 +69,19 @@ Future<void> _dosyalariYukle(List<String> adlar) async {
 
 Future<void> seslerHazirla() async {
   try {
-    await SoLoud.instance.init();
+    // Küçük tampon (512): vuruşlar ses motorunda en fazla ~12 ms gecikir
+    // (varsayılan 2048'de ~46 ms'ye kadar kayıyor, ritim aksak duyuluyor).
+    // dynamic: sürüm bu ayarı desteklemezse derleme bozulmasın, varsayılanla
+    // başlatılır. Telefonda çıtırtı olursa 512 yerine 1024 yaz.
+    try {
+      await Function.apply(
+        (SoLoud.instance as dynamic).init,
+        [],
+        {#bufferSize: 512},
+      );
+    } catch (e) {
+      await SoLoud.instance.init();
+    }
     _hazir = true;
   } catch (e) {
     return;
