@@ -8,6 +8,8 @@ dependencies:
   flutter:
     sdk: flutter
   flutter_soloud: ^3.0.0
+  audio_decoder: ^0.8.1
+  file_picker: ^10.0.0
   shared_preferences: ^2.3.0
 dev_dependencies:
   flutter_launcher_icons: ^0.14.4
