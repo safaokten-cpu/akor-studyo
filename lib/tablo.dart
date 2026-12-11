@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'akor_yazi.dart';
 import 'durum.dart';
 import 'ortak.dart';
 import 'sarkilar.dart';
+import 'ses_analiz.dart';
 import 'tema.dart';
 
 // Akor tablosu: 16 kutu, sayfa çubuğu, oynat/duraklat/durdur tuşları, vuruş çubuğu.
@@ -279,6 +281,13 @@ class TabloKarti extends StatelessWidget {
         ),
       );
 
+  // Bir şarkı dosyasından akorları otomatik bulur (sadece Android uygulamasında).
+  Widget _sesDugmesi(BuildContext context) => _kucukDugme(
+        Icons.graphic_eq,
+        'Sesten akor',
+        () => sestenAkorPenceresi(context, d),
+      );
+
   Widget _kaydetDugmesi(BuildContext context) => _kucukDugme(
         Icons.save_outlined,
         'Kaydet',
@@ -352,6 +361,7 @@ class TabloKarti extends StatelessWidget {
                 _kaydetDugmesi(context),
                 _sarkilarDugmesi(context),
                 _yaziDugmesi(context),
+                if (!kIsWeb) _sesDugmesi(context),
                 _geriSayimDugmesi(),
               ],
             ),
