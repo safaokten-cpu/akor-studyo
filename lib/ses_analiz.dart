@@ -166,8 +166,10 @@ class _Kroma {
   final double referans;
   // Şarkının sessizlikten çıktığı an (saniye)
   final double otomatikBaslangic;
+  // Kaydın standart akorttan (A=440) kayması, sent cinsinden
+  final double akortSent;
   const _Kroma(this.veri, this.enerji, this.adimSn, this.pencereSn, this.sure,
-      this.referans, this.otomatikBaslangic);
+      this.referans, this.otomatikBaslangic, this.akortSent);
   int get kare => enerji.length;
 }
 
@@ -249,28 +251,24 @@ _Kroma _kromaCikar(Float32List x, int hiz) {
     pencere[i] = 0.5 - 0.5 * math.cos(2 * math.pi * i / (n - 1));
   }
 
-  // Hangi frekans kutusu hangi notaya (0-11) ait? 70 Hz - 2500 Hz arası bakılır.
+  // 70 Hz - 2500 Hz arası bakılır.
   final altBin = (70 * n / hiz).ceil();
   var ustBin = (2500 * n / hiz).floor();
   if (ustBin > n ~/ 2 - 2) ustBin = n ~/ 2 - 2;
-  final sinif = Int32List(ustBin + 2);
-  final agirlik = Float64List(ustBin + 2);
-  for (int k = altBin; k <= ustBin; k++) {
-    final f = k * hiz / n;
-    final midi = 69 + 12 * math.log(f / 440) / math.ln2;
-    final yuv = midi.round();
-    sinif[k] = ((yuv % 12) + 12) % 12;
-    final sapma = (midi - yuv).abs();
-    agirlik[k] = (1 - sapma) * (f < 1200 ? 1.0 : 1200 / f);
-  }
 
   final kare = (x.length - n) ~/ adim + 1;
-  final veri = Float64List(kare * 12);
   final enerji = Float64List(kare);
   final re = Float64List(n);
   final im = Float64List(n);
   final mag = Float64List(n ~/ 2 + 1);
 
+  // 1. geçiş: her karedeki ses tepe noktalarını (frekans ve güç) bul.
+  // Tepe noktasının yeri, kutular arasında hassas hesaplanır (parabol).
+  final tepeFrek = <double>[];
+  final tepeGuc = <double>[];
+  final tepeBas = Int32List(kare + 1);
+  double sx = 0;
+  double sy = 0;
   for (int c = 0; c < kare; c++) {
     final bas = c * adim;
     double e = 0;
@@ -285,16 +283,46 @@ _Kroma _kromaCikar(Float32List x, int hiz) {
     for (int k = altBin - 1; k <= ustBin + 1; k++) {
       mag[k] = math.sqrt(re[k] * re[k] + im[k] * im[k]);
     }
-    final o = c * 12;
-    double toplam = 0;
-    // Sadece tepe noktaları sayılır (komşularından güçlü olanlar).
+    tepeBas[c] = tepeFrek.length;
     for (int k = altBin; k <= ustBin; k++) {
       final m = mag[k];
       if (m > mag[k - 1] && m >= mag[k + 1]) {
-        final d = agirlik[k] * math.sqrt(m);
-        veri[o + sinif[k]] += d;
-        toplam += d;
+        final la = math.log(mag[k - 1] + 1e-9);
+        final lb = math.log(m + 1e-9);
+        final lc = math.log(mag[k + 1] + 1e-9);
+        final d = (0.5 * (la - lc) / (la - 2 * lb + lc + 1e-12))
+            .clamp(-0.5, 0.5)
+            .toDouble();
+        final f = (k + d) * hiz / n;
+        final g = math.sqrt(m);
+        tepeFrek.add(f);
+        tepeGuc.add(g);
+        // Akort kayması: tepelerin en yakın notadan sapmasının ortalaması.
+        final midi = 69 + 12 * math.log(f / 440) / math.ln2;
+        final aci = 2 * math.pi * (midi - midi.roundToDouble());
+        sx += g * math.cos(aci);
+        sy += g * math.sin(aci);
       }
+    }
+  }
+  tepeBas[kare] = tepeFrek.length;
+  // Yarım ses cinsinden kayma (-0.5 ile 0.5 arası).
+  final kayma = math.atan2(sy, sx) / (2 * math.pi);
+
+  // 2. geçiş: akort kayması düzeltilerek her tepe en yakın notaya yazılır.
+  // Notalara iyice oturmayan tepeler (gürültü, davul) sayılmaz.
+  final veri = Float64List(kare * 12);
+  for (int c = 0; c < kare; c++) {
+    final o = c * 12;
+    double toplam = 0;
+    for (int i = tepeBas[c]; i < tepeBas[c + 1]; i++) {
+      final f = tepeFrek[i];
+      final midi = 69 + 12 * math.log(f / 440) / math.ln2 - kayma;
+      final yuv = midi.round();
+      if ((midi - yuv).abs() >= 0.35) continue;
+      final w = (f < 1200 ? 1.0 : 1200 / f) * tepeGuc[i];
+      veri[o + (((yuv % 12) + 12) % 12)] += w;
+      toplam += w;
     }
     if (toplam > 0) {
       for (int p = 0; p < 12; p++) {
@@ -316,8 +344,8 @@ _Kroma _kromaCikar(Float32List x, int hiz) {
       break;
     }
   }
-  return _Kroma(
-      veri, enerji, adim / hiz, n / hiz, x.length / hiz, referans, baslangic);
+  return _Kroma(veri, enerji, adim / hiz, n / hiz, x.length / hiz, referans,
+      baslangic, kayma * 100);
 }
 
 // ---------------------------------------------------------------------------
@@ -344,6 +372,9 @@ List<_Aday> _adaylariUret(bool yedili) {
       for (final a in turBul(tur).aralik) {
         s[(kok + a) % 12] = 1;
       }
+      // Kök notanın üst armonikleri (beşli ve majör üçlü yönünde) de duyulur.
+      s[(kok + 7) % 12] += 0.15;
+      s[(kok + 4) % 12] += 0.05;
       double ort = 0;
       for (final q in s) {
         ort += q;
@@ -676,6 +707,11 @@ class _SesAkorDialoguDurumu extends State<_SesAkorDialogu> {
         Text(
           '$_dosyaAdi  ($dk:${sn.toString().padLeft(2, '0')})',
           style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          'Akort kayması: ${k.akortSent.toStringAsFixed(0)} sent (otomatik düzeltildi)',
+          style: const TextStyle(fontSize: 11),
         ),
         const SizedBox(height: 10),
         TextField(
