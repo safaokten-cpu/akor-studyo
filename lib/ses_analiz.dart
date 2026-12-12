@@ -395,18 +395,101 @@ List<_Aday> _adaylariUret(bool yedili) {
   return liste;
 }
 
-// Şarkıyı kutu kutu böler, her kutunun notalarına bakıp en uygun akoru bulur.
-// Titremesin diye ardışık kutularda aynı akor tercih edilir.
-List<Akor> _akorlariBul(
-    _Kroma k, double kutuSn, double basSn, bool yedili, int enFazla) {
-  final adaylar = _adaylariUret(yedili);
+// Majör ve minör tonların tipik nota dağılımı (Krumhansl profilleri).
+const List<double> _majorProfil = [
+  6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88
+];
+const List<double> _minorProfil = [
+  6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17
+];
+
+double _korelasyon(List<double> a, List<double> b) {
+  double ma = 0;
+  double mb = 0;
+  for (int i = 0; i < 12; i++) {
+    ma += a[i];
+    mb += b[i];
+  }
+  ma /= 12;
+  mb /= 12;
+  double ab = 0;
+  double aa = 0;
+  double bb = 0;
+  for (int i = 0; i < 12; i++) {
+    final x = a[i] - ma;
+    final y = b[i] - mb;
+    ab += x * y;
+    aa += x * x;
+    bb += y * y;
+  }
+  if (aa <= 0 || bb <= 0) return 0;
+  return ab / math.sqrt(aa * bb);
+}
+
+// Şarkının tonunu tahmin eder; o tonun içindeki akorlara küçük bir artı puan
+// verir (tonun dışındaki akorlar ancak açıkça daha iyi uyuyorsa seçilir).
+Float64List _tonaliteBonusu(_Kroma k, List<_Aday> adaylar) {
+  final bonus = Float64List(adaylar.length);
+  final ort = Float64List(12);
+  final esik = 0.1 * k.referans;
+  int say = 0;
+  for (int c = 0; c < k.kare; c++) {
+    if (k.enerji[c] <= esik) continue;
+    for (int p = 0; p < 12; p++) {
+      ort[p] += k.veri[c * 12 + p];
+    }
+    say++;
+  }
+  if (say == 0) return bonus;
+  double enPuan = -2;
+  int enTonik = 0;
+  for (int r = 0; r < 12; r++) {
+    for (int mod = 0; mod < 2; mod++) {
+      final prof = mod == 0 ? _majorProfil : _minorProfil;
+      final q = List<double>.generate(12, (p) => prof[(p - r + 12) % 12]);
+      final puan = _korelasyon(ort, q);
+      if (puan > enPuan) {
+        enPuan = puan;
+        // Minör tonda, aynı notaları kullanan majör tonu esas alırız.
+        enTonik = mod == 0 ? r : (r + 3) % 12;
+      }
+    }
+  }
+  const dia = {0: 'maj', 2: 'm', 4: 'm', 5: 'maj', 7: 'maj', 9: 'm'};
+  for (int i = 0; i < adaylar.length; i++) {
+    final ad = adaylar[i];
+    final ucluTur = (ad.tur == 'm' || ad.tur == 'm7') ? 'm' : 'maj';
+    final aralik = ((ad.kok - enTonik) % 12 + 12) % 12;
+    if (dia[aralik] == ucluTur) bonus[i] = 0.08;
+  }
+  return bonus;
+}
+
+class _Deneme {
+  final List<int> yol;
+  final double puan;
+  const _Deneme(this.yol, this.puan);
+}
+
+class _Sonuc {
+  final List<Akor> akorlar;
+  final double bpm;
+  final double bas;
+  const _Sonuc(this.akorlar, this.bpm, this.bas);
+}
+
+// Verilen tempo ve başlangıçla şarkıyı kutulara böler, her kutu için akor
+// seçer. Titremesin diye ardışık kutularda aynı akor tercih edilir.
+// puan: kutu başına ortalama uyum (ne kadar yüksekse ızgara o kadar iyi oturmuş).
+_Deneme? _izgaraDene(_Kroma k, List<_Aday> adaylar, Float64List bonus,
+    double kutuSn, double basSn, int enFazla) {
   final sa = adaylar.length;
   final kalan = k.sure - basSn;
-  if (kalan < kutuSn * 0.5) return <Akor>[];
+  if (kalan < kutuSn * 0.5) return null;
   var kutu = (kalan / kutuSn).floor();
   if (kalan - kutu * kutuSn >= kutuSn * 0.5) kutu++;
   if (kutu > enFazla) kutu = enFazla;
-  if (kutu < 1) return <Akor>[];
+  if (kutu < 1) return null;
 
   final esik = 0.1 * k.referans;
   final sesVar = List<bool>.filled(kutu, false);
@@ -452,7 +535,7 @@ List<Akor> _akorlariBul(
       for (int p = 0; p < 12; p++) {
         d += sb[p] * v[p];
       }
-      emisyon[b][a] = d / norm - adaylar[a].ceza;
+      emisyon[b][a] = d / norm - adaylar[a].ceza + bonus[a];
     }
   }
 
@@ -461,7 +544,7 @@ List<Akor> _akorlariBul(
   for (int b = 0; b < kutu; b++) {
     if (sesVar[b]) sonKutu = b;
   }
-  if (sonKutu < 0) return <Akor>[];
+  if (sonKutu < 0) return null;
   final toplamKutu = sonKutu + 1;
 
   // En olası akor dizisi (Viterbi): akor değiştirmenin küçük bir bedeli var.
@@ -499,7 +582,50 @@ List<Akor> _akorlariBul(
   for (int b = toplamKutu - 1; b > 0; b--) {
     yol[b - 1] = geri[b][yol[b]];
   }
-  return [for (final i in yol) Akor(adaylar[i].kok, adaylar[i].tur)];
+  return _Deneme(yol, son[enIyi] / toplamKutu);
+}
+
+// Akorları bulur. ayarla açıksa, girilen tempo ve başlangıcın biraz
+// çevresini de dener (tempo ±%12, başlangıç ±0.4 sn) ve en iyi oturanı seçer.
+_Sonuc? _akorlariBul(_Kroma k, double bpm, double basSn, int slot,
+    bool yedili, bool ayarla, int enFazla) {
+  final adaylar = _adaylariUret(yedili);
+  final bonus = _tonaliteBonusu(k, adaylar);
+  final bpmler = <double>[];
+  final baslar = <double>[];
+  if (ayarla) {
+    for (int f = -12; f <= 12; f++) {
+      final b = bpm * (1 + f / 100);
+      if (b >= 60 && b <= 180) bpmler.add(b);
+    }
+    for (int i = -4; i <= 4; i++) {
+      final s = basSn + i * 0.1;
+      if (s >= 0 && s < k.sure) baslar.add(s);
+    }
+  }
+  if (bpmler.isEmpty) bpmler.add(bpm);
+  if (baslar.isEmpty) baslar.add(basSn);
+
+  _Deneme? en;
+  double enBpm = bpm;
+  double enBas = basSn;
+  for (final b in bpmler) {
+    for (final s in baslar) {
+      final dn = _izgaraDene(k, adaylar, bonus, slot * 30.0 / b, s, enFazla);
+      if (dn == null) continue;
+      if (en == null || dn.puan > en.puan) {
+        en = dn;
+        enBpm = b;
+        enBas = s;
+      }
+    }
+  }
+  if (en == null) return null;
+  return _Sonuc(
+    [for (final i in en.yol) Akor(adaylar[i].kok, adaylar[i].tur)],
+    enBpm,
+    enBas,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -526,8 +652,10 @@ class _SesAkorDialoguDurumu extends State<_SesAkorDialogu> {
   int _asama = 0;
   late Olcu _olcu;
   bool _yedili = false;
+  bool _ayarla = true;
   bool _temizle = true;
   double _sonBpm = 100;
+  double _sonBas = 0;
   List<Akor> _bulunan = <Akor>[];
   String _bulunanMetin = '';
 
@@ -602,17 +730,18 @@ class _SesAkorDialoguDurumu extends State<_SesAkorDialogu> {
           'Başlangıç, 0 ile ${k.sure.toStringAsFixed(0)} saniye arasında olmalı.');
       return;
     }
-    final kutuSn = _olcu.slot * 30.0 / bpm;
-    final liste =
-        _akorlariBul(k, kutuSn, bas, _yedili, enFazlaSayfa * hucreSayisi);
-    if (liste.isEmpty) {
+    final sonuc = _akorlariBul(k, bpm, bas, _olcu.slot, _yedili, _ayarla,
+        enFazlaSayfa * hucreSayisi);
+    if (sonuc == null || sonuc.akorlar.isEmpty) {
       setState(() => _hata =
           'Akor bulunamadı. Başlangıç saniyesini ve tempoyu kontrol et.');
       return;
     }
+    final liste = sonuc.akorlar;
     final metin = liste.map((a) => a.adi).join(' ');
     setState(() {
-      _sonBpm = bpm;
+      _sonBpm = sonuc.bpm;
+      _sonBas = sonuc.bas;
       _bulunan = liste;
       _bulunanMetin = metin;
       _akorlar.text = metin;
@@ -756,6 +885,17 @@ class _SesAkorDialoguDurumu extends State<_SesAkorDialogu> {
           value: _yedili,
           onChanged: (x) => setState(() => _yedili = x),
         ),
+        SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Tempo ve başlangıcı otomatik ince ayarla',
+              style: TextStyle(fontSize: 13)),
+          subtitle: const Text(
+              'Girdiğin tempodan en fazla %12 sapıp en uygununu arar.',
+              style: TextStyle(fontSize: 11)),
+          value: _ayarla,
+          onChanged: (x) => setState(() => _ayarla = x),
+        ),
         _hataYazisi(),
       ],
     );
@@ -767,8 +907,10 @@ class _SesAkorDialoguDurumu extends State<_SesAkorDialogu> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '${_bulunan.length} akor bulundu. Yanlış olanı düzeltebilirsin. '
-          'Aktarınca tempo ${_sonBpm.round()} ve ölçü ${_olcu.ad} olur.',
+          '${_bulunan.length} akor bulundu. Yanlış olanı düzeltebilirsin.\n'
+          'Kullanılan tempo: ${_sonBpm.toStringAsFixed(1)} BPM, başlangıç: '
+          '${_sonBas.toStringAsFixed(1)} sn. Aktarınca tempo ${_sonBpm.round()} '
+          've ölçü ${_olcu.ad} olur.',
           style: const TextStyle(fontSize: 12),
         ),
         const SizedBox(height: 8),
